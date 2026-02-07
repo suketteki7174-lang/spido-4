@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SUKET TEKI GPS</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+*{
+    box-sizing:border-box;
+    -webkit-tap-highlight-color:transparent;
+}
+body{
+    margin:0;
+    font-family:"Segoe UI",Roboto,Arial,sans-serif;
+    color:white;
+    background:#000;
+}
+
+/* ===== HEADER LOGO ===== */
+#app-header{
+    width:100%;
+    background:#0b0f3a;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    padding:10px 0;
+}
+#app-header img{
+    max-width:90%;
+    max-height:110px;
+    height:auto;
+    object-fit:contain;
+}
+
+/* ===== SUKET TEKI ===== */
+#suketTeki{
+    text-align:center;
+    font-size:26px;
+    font-weight:900;
+    letter-spacing:4px;
+    animation:blink 1s infinite;
+    margin:8px 0;
+}
+@keyframes blink{
+    0%{opacity:1;}
+    50%{opacity:.3;}
+    100%{opacity:1;}
+}
+.overspeed{
+    animation:alarmBlink .4s infinite;
+    text-shadow:0 0 15px red,0 0 30px red;
+}
+@keyframes alarmBlink{
+    0%{opacity:1;}
+    50%{opacity:.2;}
+    100%{opacity:1;}
+}
+
+/* ===== MAP ===== */
+#map{
+    width:100%;
+    height:50vh;
+}
+
+/* ===== DASHBOARD ===== */
+#dashboard{
+    background:#111;
+    border-top:4px solid #ff7b00;
+    padding:10px;
+    display:grid;
+    grid-template-columns:repeat(2,1fr);
+    gap:10px;
+}
+.metric{
+    background:#1c1c1c;
+    border-radius:14px;
+    padding:12px;
+    text-align:center;
+}
+.metric .label{
+    font-size:12px;
+    color:#aaa;
+}
+.metric .value{
+    font-size:26px;
+    font-weight:800;
+    color:#ff7b00;
+}
+.metric.speed{
+    grid-column:span 2;
+}
+.metric.speed .value{
+    font-size:52px;
+}
+.controls{
+    grid-column:span 2;
+}
+button{
+    width:100%;
+    padding:16px;
+    font-size:20px;
+    font-weight:900;
+    border:none;
+    border-radius:16px;
+    background:#ff7b00;
+    color:black;
+}
+</style>
+</head>
+
+<body>
+
+<!-- HEADER LOGO -->
+<header id="app-header">
+    <img src="images.jpg" alt="MTB Federal Indonesia">
+</header>
+
+<!-- SUKET TEKI -->
+<div id="suketTeki">SUKET TEKI</div>
+
+<!-- MAP -->
+<div id="map"></div>
+
+<!-- DASHBOARD -->
+<div id="dashboard">
+    <div class="metric speed">
+        <div class="value" id="speed">0.00 km/h</div>
+    </div>
+    <div class="metric">
+        <div class="label">JARAK</div>
+        <div class="value" id="distance">0.00 km</div>
+    </div>
+    <div class="metric">
+        <div class="label">WAKTU</div>
+        <div class="value" id="duration">00:00:00</div>
+    </div>
+    <div class="controls">
+        <button onclick="resetTracking()">RESET</button>
+    </div>
+</div>
+
+<audio id="overspeedAlarm">
+    <source src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg">
+</audio>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+const SPEED_LIMIT = 20;
+const MIN_MOVE = 3;
+const MIN_SPEED = 2;
+const ALARM_DELAY = 3000;
+
+const map = L.map('map').setView([-7.92,113.75],14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+let marker=null, route=null, path=[], startTime=null, lastAlarm=0;
+
+const speedEl=document.getElementById("speed");
+const distanceEl=document.getElementById("distance");
+const durationEl=document.getElementById("duration");
+const suket=document.getElementById("suketTeki");
+const alarm=document.getElementById("overspeedAlarm");
+
+function formatTime(sec){
+    const h=String(Math.floor(sec/3600)).padStart(2,'0');
+    const m=String(Math.floor((sec%3600)/60)).padStart(2,'0');
+    const s=String(Math.floor(sec%60)).padStart(2,'0');
+    return `${h}:${m}:${s}`;
+}
+
+function resetTracking(){
+    if(marker) map.removeLayer(marker);
+    if(route) map.removeLayer(route);
+    marker=null; route=null; path=[];
+    startTime=new Date();
+    speedEl.innerText="0.00 km/h";
+    distanceEl.innerText="0.00 km";
+    durationEl.innerText="00:00:00";
+    suket.classList.remove("overspeed");
+}
+
+navigator.geolocation.watchPosition(pos=>{
+    const lat=pos.coords.latitude;
+    const lng=pos.coords.longitude;
+
+    if(!marker){
+        marker=L.marker([lat,lng]).addTo(map);
+        path.push([lat,lng]);
+        startTime=new Date();
+        return;
+    }
+
+    const last=path[path.length-1];
+    const move=map.distance(last,[lat,lng]);
+    if(move<MIN_MOVE) return;
+
+    path.push([lat,lng]);
+    marker.setLatLng([lat,lng]);
+
+    if(route) map.removeLayer(route);
+    route=L.polyline(path,{color:"#00ffff",weight:5}).addTo(map);
+
+    let dist=0;
+    for(let i=1;i<path.length;i++){
+        dist+=map.distance(path[i-1],path[i]);
+    }
+
+    const elapsed=(Date.now()-startTime)/1000;
+    let speed=(dist/elapsed)*3.6;
+    if(speed<MIN_SPEED) speed=0;
+
+    speedEl.innerText=speed.toFixed(2)+" km/h";
+    distanceEl.innerText=(dist/1000).toFixed(2)+" km";
+    durationEl.innerText=formatTime(elapsed);
+
+    if(speed<SPEED_LIMIT){
+        suket.classList.remove("overspeed");
+        suket.style.color=speed<10?"#00ff00":"#ffff00";
+    }else{
+        suket.style.color="#ff0000";
+        suket.classList.add("overspeed");
+        if(Date.now()-lastAlarm>ALARM_DELAY){
+            alarm.play();
+            lastAlarm=Date.now();
+        }
+    }
+
+},{enableHighAccuracy:true});
+</script>
+
+</body>
+</html>
